@@ -8,7 +8,7 @@ process.env.TZ = 'Europe/London';
 const html = fs.readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8');
 const source = html.slice(html.indexOf('    function sleepDayBoundary('), html.indexOf('    function sleepDuration('));
 assert.ok(source.includes('function sleepDaySegments'));
-const { sleepDayBoundary, sleepDaySegments, sleepTimelineRows, scrollToLoadedTimelineEnd, sleepHistoryEntries } = vm.runInNewContext(source + '\n({ sleepDayBoundary, sleepDaySegments, sleepTimelineRows, scrollToLoadedTimelineEnd, sleepHistoryEntries })');
+const { sleepDayBoundary, sleepDaySegments, sleepTimelineRows, sleepNowMarker, scrollToLoadedTimelineEnd, sleepHistoryEntries } = vm.runInNewContext(source + '\n({ sleepDayBoundary, sleepDaySegments, sleepTimelineRows, sleepNowMarker, scrollToLoadedTimelineEnd, sleepHistoryEntries })');
 
 test('sleep history expands in calendar-week increments', () => {
   const now = new Date(2024, 3, 3, 12);
@@ -38,6 +38,16 @@ test('timeline loads seven additional older days and scrolls them into view', ()
   const container = { scrollTop: 0, scrollHeight: 980 };
   scrollToLoadedTimelineEnd(container);
   assert.equal(container.scrollTop, 980);
+});
+
+test('current-time marker appears only on the row containing now', () => {
+  const boundary = sleepDayBoundary(new Date(2024, 3, 3, 12), '07:00');
+  const rows = sleepTimelineRows(boundary, '07:00', 2, [], +new Date(2024, 3, 3, 12));
+  assert.equal(sleepNowMarker(rows[0], +new Date(2024, 3, 3, 12)), 5 / 24 * 100);
+  assert.equal(sleepNowMarker(rows[1], +new Date(2024, 3, 3, 12)), null);
+  assert.equal(sleepNowMarker(rows[0], +rows[0].to), null);
+  assert.match(html, /<SleepNowMarker row=\{row\} now=\{now\} \/>/);
+  assert.match(html, /bg-white ring-1 ring-slate-900\/40/);
 });
 
 test('WASO stays in expanded details and the hatch uses darker indigo shades', () => {

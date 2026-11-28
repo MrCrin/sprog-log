@@ -873,6 +873,12 @@
       }
       return rows;
     }
+    // Horizontal position of the current instant within a timeline row, or
+    // null when the row does not contain the current time.
+    function sleepNowMarker(row, now) {
+      const from = +row.from, to = +row.to;
+      return now >= from && now < to ? (now - from) / (to - from) * 100 : null;
+    }
     function scrollToLoadedTimelineEnd(container) {
       if (container) container.scrollTop = container.scrollHeight;
     }
@@ -897,7 +903,7 @@
       return original && input === sleepLocalInput(original) ? original : new Date(input).toISOString();
     }
 
-    function NightDisplayRow({ row, grouped, expandedSegment, setExpandedSegment }) {
+    function NightDisplayRow({ row, grouped, now, expandedSegment, setExpandedSegment }) {
       const from = +row.from, to = +row.to;
       const date = SleepDisplay.localDate(row.from);
       const { naps, nights, previousNight, napDuration } = SleepDisplay.rowSummary(grouped, row.from, row.to);
@@ -917,11 +923,18 @@
             const key = 'nap-' + date + '-' + nap.entry.id;
             return <button key={key} type="button" aria-label={'Nap from ' + new Date(nap.start).toLocaleString() + ' to ' + (nap.ongoing ? 'now, still asleep' : new Date(nap.end).toLocaleString())} aria-expanded={expandedSegment === key} aria-controls={'sleep-segment-' + key} onClick={() => setExpandedSegment(expandedSegment === key ? null : key)} className="absolute h-full bg-indigo-500 hover:bg-indigo-600 dark:bg-indigo-200 dark:hover:bg-indigo-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white dark:focus-visible:outline-indigo-900" style={position(nap.start, nap.end)} />;
           })}
+          <SleepNowMarker row={row} now={now} />
         </div>
         <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400 mt-1"><span>{row.from.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span>{row.to.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} next day</span></div>
         {nights.map(night => { const key = 'night-' + date + '-' + night.date; const original = grouped.nights.find(n => n.date === night.date); return <div key={key} id={'sleep-segment-' + key} hidden={expandedSegment !== key} className="mt-2 rounded-lg bg-slate-100 dark:bg-slate-800 p-3 text-sm"><p>Night sleep period: {sleepDuration(original.end - original.start)}{original.ongoing ? ' (ongoing)' : ''}</p><p>Start: {new Date(original.start).toLocaleString()}</p><p>End: {original.ongoing ? 'Still asleep' : new Date(original.end).toLocaleString()}</p><p>WASO logged: {sleepDuration(original.waso)} — gaps between logged sleeps, not necessarily confirmed waking.</p></div>; })}
         {naps.map(nap => { const key = 'nap-' + date + '-' + nap.entry.id; return <div key={key} id={'sleep-segment-' + key} hidden={expandedSegment !== key} className="mt-2 rounded-lg bg-slate-100 dark:bg-slate-800 p-3 text-sm"><p>Nap: {sleepDuration((nap.entry.end_time ? +new Date(nap.entry.end_time) : Date.now()) - +new Date(nap.entry.start_time))}{nap.ongoing ? ' (ongoing)' : ''}</p><p>Start: {new Date(nap.entry.start_time).toLocaleString()}</p><p>End: {nap.entry.end_time ? new Date(nap.entry.end_time).toLocaleString() : 'Still asleep'}</p></div>; })}
       </div>;
+    }
+
+    function SleepNowMarker({ row, now }) {
+      const left = sleepNowMarker(row, now);
+      if (left === null) return null;
+      return <span aria-hidden="true" data-testid="sleep-now-marker" title={'Current time: ' + new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-white ring-1 ring-slate-900/40" style={{ left: left + '%' }} />;
     }
 
     function SleepView() {
@@ -1064,13 +1077,14 @@
               <button type="button" disabled={busy} onClick={() => { setEditingActive(null); mutate('/api/sleep/' + (data.active ? 'stop' : 'start'), 'POST', data.active ? { id: data.active.id } : {}); }} className={button + ' w-full sm:w-auto'}>{data.active ? 'End sleep' : 'Start sleep'}</button>
             </div>
             <div><h3 className="font-semibold mb-1">Sleep timeline</h3><p className="text-sm text-slate-500 dark:text-slate-400 mb-3">Days begin at {dayStart} in your local time. Bars show elapsed time between local day boundaries.</p>
-              <div ref={timelineScrollRef} className="space-y-3 max-h-96 overflow-y-auto">{rows.map(row => grouped && SleepDisplay.enabledForDate(data, row.from) ? <NightDisplayRow key={+row.from} row={row} grouped={grouped} expandedSegment={expandedSegment} setExpandedSegment={setExpandedSegment} /> : <div key={+row.from}>
+              <div ref={timelineScrollRef} className="space-y-3 max-h-96 overflow-y-auto">{rows.map(row => grouped && SleepDisplay.enabledForDate(data, row.from) ? <NightDisplayRow key={+row.from} row={row} grouped={grouped} now={now} expandedSegment={expandedSegment} setExpandedSegment={setExpandedSegment} /> : <div key={+row.from}>
                 <div className="flex justify-between text-sm mb-1"><span>{row.from.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span><span>{sleepDuration(row.segments.reduce((sum, s) => sum + s.b - s.a, 0))}</span></div>
                 <div className="relative h-6 rounded bg-slate-200 dark:bg-slate-700 overflow-hidden" aria-label={'Sleep on ' + row.from.toLocaleDateString() + ': ' + sleepDuration(row.segments.reduce((sum, s) => sum + s.b - s.a, 0))}>
                   {row.segments.map(s => {
                     const key = +row.from + '-' + s.record.id;
                     return <button key={key} type="button" aria-label={'Sleep from ' + new Date(s.a).toLocaleString() + ' to ' + new Date(s.b).toLocaleString()} aria-expanded={expandedSegment === key} aria-controls={'sleep-segment-' + key} onClick={() => setExpandedSegment(expandedSegment === key ? null : key)} className="absolute h-full bg-indigo-500 hover:bg-indigo-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white" style={{ left: ((s.a - +row.from) / (row.to - row.from) * 100) + '%', width: ((s.b - s.a) / (row.to - row.from) * 100) + '%' }} />;
                   })}
+                  <SleepNowMarker row={row} now={now} />
                 </div>
                 <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400 mt-1"><span>{row.from.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span>{row.to.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} next day</span></div>
                 {row.segments.map(s => {
