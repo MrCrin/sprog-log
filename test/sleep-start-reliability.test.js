@@ -114,6 +114,17 @@ test('the timer button shows progress and success as icons, not message boxes', 
   assert.doesNotMatch(html, /mutate\('\/api\/sleep\/' \+ \(data\.active \? 'stop' : 'start'\)/);
 });
 
+test('the timer card keeps its height while the button changes state', () => {
+  // Dots and tick are much shorter than the label, so the button height must
+  // be fixed or the card (and everything below it) jumps on every tap.
+  assert.match(html, /const timerButtonClass = 'h-10 /);
+  // The edit affordance next to the timer is hidden rather than unmounted, so
+  // the header row does not grow the moment a sleep starts.
+  assert.match(html, /disabled=\{!data\.active \|\| busy\}/);
+  assert.match(html, /\(data\.active \? '' : ' invisible'\)/);
+  assert.doesNotMatch(html, /\{data\.active && <button type="button" disabled=\{busy\} aria-label="Edit active sleep start time"/);
+});
+
 test('failures surface as a compact inline line, not another box', () => {
   assert.match(html, /Your session expired\. Unlock the app again/);
   assert.match(html, /setError\(errorMessage\(err, 'Could not refresh sleep data\. Please try again\.'\)\)/);
