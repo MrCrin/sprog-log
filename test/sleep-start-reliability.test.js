@@ -85,15 +85,48 @@ test('the sleep view replays pending timers and refreshes when the phone wakes',
   assert.match(html, /clearTimeout\(retryTimer\.current\)/);
 });
 
-test('the timer button states an unconfirmed request and shows server confirmation', () => {
+test('the timer button shows progress and success as icons, not message boxes', () => {
+  // Three pulsing dots while unconfirmed, a tick when the server answers, then
+  // the new action label fades in.
+  assert.match(html, /function SleepDots\(/);
+  assert.match(html, /function SleepTick\(/);
+  assert.match(html, /\.sleep-dot \{/);
+  assert.match(html, /@keyframes sleep-dot/);
+  assert.match(html, /@keyframes sleep-tick-pop/);
+  assert.match(html, /@keyframes sleep-label-in/);
+  assert.match(html, /prefers-reduced-motion: reduce/);
   assert.match(html, /onClick=\{toggleTimer\}/);
-  assert.match(html, /'Starting sleep…' : 'Ending sleep…'/);
-  assert.match(html, /\+ \(pending\.attempts \? ' retrying' : ''\)/);
-  assert.match(html, /confirmed by the server/);
-  assert.match(html, /still being sent to the server and will retry by itself/);
-  // A stale PIN session used to fail every write with the bare word "locked".
-  assert.match(html, /Your session expired\. Unlock the app again/);
-  assert.match(html, /setError\(errorMessage\(err, 'Could not refresh sleep data\. Please try again\.'\)\)/);
+  assert.match(html, /<SleepDots tone=\{pending\.attempts \? 'text-amber-200' : undefined\} \/>/);
+  assert.match(html, /<SleepTick \/>/);
+  assert.match(html, /className="sleep-label"/);
+  assert.match(html, /setTimeout\(\(\) => setFlash\(null\), 900\)/);
+  assert.match(html, /disabled=\{busy \|\| !!flash\}/);
+  assert.match(html, /Starting sleep, sending to the server/);
+  assert.match(html, /title=\{pending \? 'Still sending to the server\. Tap to retry now\.' : undefined\}/);
+  // The old message boxes are gone; only a compact inline error line remains.
+  assert.doesNotMatch(html, /text-emerald-700 dark:text-emerald-300 bg-emerald-50/);
+  assert.doesNotMatch(html, /still being sent to the server and will retry by itself/);
+  assert.doesNotMatch(html, /Starting sleep…/);
+  // Accessibility: the status is announced, not drawn.
+  assert.match(html, /className="sr-only" role="status">\{notice\}/);
+  assert.match(html, /setNotice\('Still sending to the server, attempt ' \+ next\.attempts \+ '\.'\)/);
   // The old one-shot call that dropped the intent on any failure is gone.
   assert.doesNotMatch(html, /mutate\('\/api\/sleep\/' \+ \(data\.active \? 'stop' : 'start'\)/);
+});
+
+test('the timer card keeps its height while the button changes state', () => {
+  // Dots and tick are much shorter than the label, so the button height must
+  // be fixed or the card (and everything below it) jumps on every tap.
+  assert.match(html, /const timerButtonClass = 'h-10 /);
+  // The edit affordance next to the timer is hidden rather than unmounted, so
+  // the header row does not grow the moment a sleep starts.
+  assert.match(html, /disabled=\{!data\.active \|\| busy\}/);
+  assert.match(html, /\(data\.active \? '' : ' invisible'\)/);
+  assert.doesNotMatch(html, /\{data\.active && <button type="button" disabled=\{busy\} aria-label="Edit active sleep start time"/);
+});
+
+test('failures surface as a compact inline line, not another box', () => {
+  assert.match(html, /Your session expired\. Unlock the app again/);
+  assert.match(html, /setError\(errorMessage\(err, 'Could not refresh sleep data\. Please try again\.'\)\)/);
+  assert.match(html, /role="alert" className="flex items-start gap-2 text-sm text-red-600/);
 });
