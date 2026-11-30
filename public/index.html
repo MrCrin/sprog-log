@@ -1340,6 +1340,25 @@
       );
     }
 
+    const SECTION_STORAGE_KEY = 'sprog-last-section';
+
+    function readLastSection() {
+      try {
+        const section = localStorage.getItem(SECTION_STORAGE_KEY);
+        return section === 'sleep' ? 'sleep' : 'growth';
+      } catch (_) {
+        return 'growth';
+      }
+    }
+
+    function writeLastSection(section) {
+      try {
+        localStorage.setItem(SECTION_STORAGE_KEY, section);
+      } catch (_) {
+        // Navigation still works when browser storage is unavailable.
+      }
+    }
+
     function App() {
       const [entries, setEntries] = useState([]);
       const [profile, setProfile] = useState(undefined); // undefined = not yet loaded, null = needs onboarding
@@ -1361,7 +1380,7 @@
       // (milestones tabs), so only one whole section is visible at a time
       // instead of stacking vertically.
       const [mainTab, setMainTab] = useState('weight');
-      const [section, setSection] = useState('growth');
+      const [section, setSection] = useState(readLastSection);
 
       // Tabbed containers: growth-tracking tabs (unchanged sections, now
       // switchable) and the new milestones tabs.
@@ -1997,7 +2016,7 @@
           <ThemeToggle isDark={isDark} onToggle={toggleTheme} />
           <div className="w-full max-w-6xl md:flex md:gap-5">
             <nav aria-label="Main navigation" className="fixed z-40 bottom-0 left-0 right-0 flex justify-around bg-white dark:bg-slate-800 border-t border-slate-200 dark:border-slate-700 pb-[env(safe-area-inset-bottom)] md:static md:block md:w-40 md:shrink-0 md:rounded-xl md:border md:p-2 md:h-fit">
-              {[{ key: 'growth', label: 'Tracking' }, { key: 'sleep', label: 'Sleep' }].map(item => <button key={item.key} type="button" aria-current={section === item.key ? 'page' : undefined} onClick={() => setSection(item.key)} className={'flex-1 md:w-full px-4 py-4 md:py-3 text-sm font-semibold md:text-left rounded-lg ' + (section === item.key ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40' : 'text-slate-500 dark:text-slate-400')}>{item.label}</button>)}
+              {[{ key: 'growth', label: 'Tracking' }, { key: 'sleep', label: 'Sleep' }].map(item => <button key={item.key} type="button" aria-current={section === item.key ? 'page' : undefined} onClick={() => { setSection(item.key); writeLastSection(item.key); }} className={'flex-1 md:w-full px-4 py-4 md:py-3 text-sm font-semibold md:text-left rounded-lg ' + (section === item.key ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40' : 'text-slate-500 dark:text-slate-400')}>{item.label}</button>)}
             </nav>
           <div className="min-w-0 w-full max-w-4xl md:bg-white dark:md:bg-slate-800 md:rounded-2xl md:shadow-sm md:border md:border-slate-200 dark:md:border-slate-700 p-2 md:p-6">
             
