@@ -903,6 +903,56 @@
       return original && input === sleepLocalInput(original) ? original : new Date(input).toISOString();
     }
 
+    // The start/stop timer is the one action where a lost request silently
+    // destroys what the user asked for, so an unconfirmed intent is kept
+    // locally and retried until the server answers. Delivering it twice is
+    // harmless: the server allows a single active timer, so the repeat comes
+    // back as a conflict that the retry loop reads as "already done".
+    const SLEEP_PENDING_KEY = 'sprog-sleep-pending';
+    const SLEEP_RETRY_DELAYS = [1500, 4000, 10000, 30000, 60000];
+    function readSleepPending() {
+      try {
+        const intent = JSON.parse(localStorage.getItem(SLEEP_PENDING_KEY) || 'null');
+        return intent && (intent.action === 'start' || (intent.action === 'stop' && intent.id)) ? intent : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    function writeSleepPending(intent) {
+      try {
+        if (intent) localStorage.setItem(SLEEP_PENDING_KEY, JSON.stringify(intent));
+        else localStorage.removeItem(SLEEP_PENDING_KEY);
+      } catch (e) {
+        // Private mode or quota: the in-memory state still retries this session.
+      }
+    }
+    function sleepRetryDelay(attempts) {
+      return SLEEP_RETRY_DELAYS[Math.min(attempts, SLEEP_RETRY_DELAYS.length - 1)];
+    }
+    // Classifies a failed timer request: 'satisfied' means the server already
+    // holds the state that was asked for, 'retry' means the request may never
+    // have arrived, and 'fail' means it was understood but refused.
+    function sleepPendingOutcome(err) {
+      if (err && err.status === 409) {
+        const message = (err.body && err.body.error) || '';
+        return /already active|has changed|cannot end before/i.test(message) ? 'satisfied' : 'fail';
+      }
+      return !err || err.status === undefined || err.status >= 500 ? 'retry' : 'fail';
+    }
+    // Last-resort delivery for a pending intent: the browser queues a beacon
+    // even while the page is being torn down (screen lock, app switch, tab
+    // close). It cannot report the result, which is fine - the retry loop
+    // confirms the authoritative state on the next refresh.
+    function sendSleepIntentViaBeacon(intent) {
+      if (!intent || typeof navigator === 'undefined' || !navigator.sendBeacon) return false;
+      try {
+        const body = intent.action === 'stop' ? JSON.stringify({ id: intent.id }) : '{}';
+        return navigator.sendBeacon('/api/sleep/' + intent.action, new Blob([body], { type: 'application/json' }));
+      } catch (e) {
+        return false;
+      }
+    }
+
     function NightDisplayRow({ row, grouped, now, expandedSegment, setExpandedSegment }) {
       const from = +row.from, to = +row.to;
       const date = SleepDisplay.localDate(row.from);
@@ -957,6 +1007,10 @@
       const [activeStart, setActiveStart] = useState('');
       const [classification, setClassification] = useState('');
       const [activeClassification, setActiveClassification] = useState('');
+      const [notice, setNotice] = useState('');
+      const [pending, setPending] = useState(readSleepPending);
+      const pendingInFlight = useRef(false);
+      const retryTimer = useRef(null);
       const refresh = async () => {
         setRefreshing(count => count + 1);
         setNow(Date.now());
@@ -966,7 +1020,7 @@
           setRefreshedAt(Date.now());
           setError('');
         } catch (err) {
-          setError((err.body && err.body.error) || 'Could not refresh sleep data. Please try again.');
+          setError(errorMessage(err, 'Could not refresh sleep data. Please try again.'));
         } finally {
           setRefreshing(count => count - 1);
         }
@@ -978,10 +1032,105 @@
       useEffect(() => {
         refresh();
         const timer = setInterval(() => { refresh(); }, 15000);
-        const focus = () => { setNow(Date.now()); refresh(); };
+        const focus = () => { setNow(Date.now()); refresh(); flushPending(); };
         window.addEventListener('focus', focus);
         return () => { clearInterval(timer); window.removeEventListener('focus', focus); };
       }, []);
+      // Mobile browsers freeze background tabs and their timers, so a tap made
+      // just before the screen locks may never have reached the server. Replay
+      // any unconfirmed intent when the view reappears, and hand it to a beacon
+      // when the page is hidden or torn down so the request outlives the tab.
+      useEffect(() => {
+        const intent = readSleepPending();
+        if (intent) { setPending(intent); flushPending(); }
+        const beacon = () => { const stored = readSleepPending(); if (stored) sendSleepIntentViaBeacon(stored); };
+        const visibility = () => {
+          if (document.hidden) { beacon(); return; }
+          setNow(Date.now());
+          refresh();
+          flushPending();
+        };
+        document.addEventListener('visibilitychange', visibility);
+        window.addEventListener('pagehide', beacon);
+        return () => {
+          document.removeEventListener('visibilitychange', visibility);
+          window.removeEventListener('pagehide', beacon);
+          clearTimeout(retryTimer.current);
+        };
+      }, []);
+      const schedulePendingRetry = (delay) => {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = setTimeout(() => { flushPending(); }, delay);
+      };
+      const completePending = (message) => {
+        writeSleepPending(null);
+        setPending(null);
+        setError('');
+        setNotice(message);
+      };
+      const attemptPending = async (intent) => {
+        if (!intent || pendingInFlight.current) return;
+        pendingInFlight.current = true;
+        setBusy(true);
+        setError('');
+        try {
+          const body = intent.action === 'stop' ? { id: intent.id } : {};
+          const result = await fetchJson('/api/sleep/' + intent.action, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+          });
+          const fresh = await fetchJson('/api/sleep');
+          setData(fresh);
+          setRefreshedAt(Date.now());
+          setNow(Date.now());
+          if (intent.action === 'start') {
+            const startedAt = (result && result.start_time) || (fresh.active && fresh.active.start_time);
+            completePending(startedAt ? 'Sleep started at ' + formatStatusTime(startedAt) + ' - confirmed by the server.' : 'Sleep timer started.');
+          } else {
+            const endedAt = result && result.end_time ? result.end_time : null;
+            completePending(endedAt ? 'Sleep ended at ' + formatStatusTime(endedAt) + '.' : 'Sleep timer ended.');
+          }
+        } catch (err) {
+          const outcome = sleepPendingOutcome(err);
+          if (outcome === 'retry') {
+            const next = { ...intent, attempts: (intent.attempts || 0) + 1 };
+            writeSleepPending(next);
+            setPending(next);
+            setNotice('');
+            setError('Could not reach the server, so the timer is still being sent (attempt ' + next.attempts + ').');
+            schedulePendingRetry(sleepRetryDelay(next.attempts - 1));
+          } else if (outcome === 'satisfied') {
+            let fresh = null;
+            try { fresh = await fetchJson('/api/sleep'); setData(fresh); setRefreshedAt(Date.now()); } catch (_) {}
+            const running = fresh && fresh.active && fresh.active.start_time;
+            completePending(err.body && /already active/i.test(err.body.error || '') && running
+              ? 'A sleep was already running since ' + formatStatusTime(running) + '.'
+              : 'The timer had already changed on the server; the display shows the current state.');
+          } else {
+            try { setData(await fetchJson('/api/sleep')); } catch (_) {}
+            writeSleepPending(null);
+            setPending(null);
+            setError(errorMessage(err));
+          }
+        } finally {
+          pendingInFlight.current = false;
+          setBusy(false);
+        }
+      };
+      const flushPending = () => {
+        const intent = readSleepPending();
+        if (!intent || pendingInFlight.current) return;
+        setPending(intent);
+        return attemptPending(intent);
+      };
+      const toggleTimer = () => {
+        setEditingActive(null);
+        setNotice('');
+        if (pending) { flushPending(); return; }
+        const intent = data.active ? { action: 'stop', id: data.active.id, at: Date.now() } : { action: 'start', at: Date.now() };
+        writeSleepPending(intent);
+        setPending(intent);
+        attemptPending(intent);
+      };
       const mutate = async (url, method, body) => {
         setBusy(true);
         setError('');
@@ -994,7 +1143,7 @@
           if (err.status === 409) {
             try { setData(await fetchJson('/api/sleep')); } catch (_) {}
           }
-          setError((err.body && err.body.error) || 'Could not save sleep data. Please try again.');
+          setError(errorMessage(err));
           return false;
         } finally { setBusy(false); }
       };
@@ -1055,11 +1204,18 @@
         const date = new Date(value), today = new Date(now);
         return date.toDateString() === today.toDateString() ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleString();
       };
+      // A locked session fails every write with the bare word "locked", which
+      // reads like a status rather than something the user can act on.
+      const errorMessage = (err, fallback) => {
+        if (err && err.status === 401) return 'Your session expired. Unlock the app again, then press Start sleep once more.';
+        return (err && err.body && err.body.error) || fallback || 'Could not save sleep data. Please try again.';
+      };
       return (
         <section aria-label="Sleep" className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-bold">Sleep</h2><button type="button" onClick={refresh} aria-label={refreshing ? 'Refreshing sleep data' : 'Refresh sleep data'} title="Refresh sleep data" className="p-2 text-indigo-600 dark:text-indigo-400"><svg className={'w-5 h-5 ' + (refreshing ? 'animate-spin' : '')} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button></div>
           <p role="status" className="text-xs text-slate-500 dark:text-slate-400">{refreshing ? 'Refreshing sleep data…' : refreshedAt ? 'Updated at ' + new Date(refreshedAt).toLocaleTimeString() : ''}</p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 rounded-lg p-3">{error}</p>}
+          {notice && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg p-3">{notice}</p>}
           {invalidDisplaySettings && <p role="alert" className="text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 rounded-lg p-3">Sleep display settings are invalid. The original timeline is shown until the settings are corrected.</p>}
           {!data ? <p>{error ? 'Sleep data is unavailable. Use Refresh to retry.' : 'Loading sleep data…'}</p> : <>
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3">
@@ -1074,7 +1230,8 @@
                 {data.nap_night_mode && <label className="block text-sm">Display as<select className={input} value={activeClassification} onChange={e => setActiveClassification(e.target.value)}><option value="">Auto</option><option value="nap">Nap</option><option value="overnight">Overnight</option></select></label>}
                 <div className="flex gap-2"><button disabled={busy} className={button} type="submit">Save</button><button type="button" disabled={busy} onClick={() => { setEditingActive(null); setError(''); }} className="px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 disabled:opacity-50">Cancel</button></div>
               </form>}
-              <button type="button" disabled={busy} onClick={() => { setEditingActive(null); mutate('/api/sleep/' + (data.active ? 'stop' : 'start'), 'POST', data.active ? { id: data.active.id } : {}); }} className={button + ' w-full sm:w-auto'}>{data.active ? 'End sleep' : 'Start sleep'}</button>
+              <button type="button" disabled={busy} onClick={toggleTimer} className={button + ' w-full sm:w-auto'}>{pending ? (pending.action === 'start' ? 'Starting sleep…' : 'Ending sleep…') + (pending.attempts ? ' retrying' : '') : data.active ? 'End sleep' : 'Start sleep'}</button>
+              {pending && <p className="text-sm text-amber-700 dark:text-amber-300">The timer is still being sent to the server and will retry by itself. Tap the button again to retry now.</p>}
             </div>
             <div><h3 className="font-semibold mb-1">Sleep timeline</h3><p className="text-sm text-slate-500 dark:text-slate-400 mb-3">Days begin at {dayStart} in your local time. Bars show elapsed time between local day boundaries.</p>
               <div ref={timelineScrollRef} className="space-y-3 max-h-96 overflow-y-auto">{rows.map(row => grouped && SleepDisplay.enabledForDate(data, row.from) ? <NightDisplayRow key={+row.from} row={row} grouped={grouped} now={now} expandedSegment={expandedSegment} setExpandedSegment={setExpandedSegment} /> : <div key={+row.from}>

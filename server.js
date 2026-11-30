@@ -596,6 +596,15 @@ async function sleepConflict(client, message) {
   return { status: 409, body: { error: message, active: await activeSleep(client) } };
 }
 
+// One line per timer request, accepted or refused. This is a breadcrumb for
+// the host's log viewer (it proves an attempt reached the server and what it
+// got back), not a data store: no table, no payload growth. The real safety
+// comes from the client retrying until it gets an answer.
+function logSleepAttempt(action, outcome, detail, entry, ip) {
+  console.log('[sleep] ' + action + ' ' + outcome + (detail ? ' (' + detail + ')' : '') +
+    (entry ? ' id=' + entry.id : '') + ' ip=' + String(ip || '').slice(0, 100));
+}
+
 // Explicit offsets prevent server timezone settings from changing the meaning
 // of a timestamp submitted by a browser.
 function validSleepTimestamp(value) {
@@ -709,12 +718,20 @@ app.put('/api/sleep/display-settings', async (req, res) => {
 app.post('/api/sleep/start', async (req, res) => {
   await sleepMutation(res, async client => {
     const active = await activeSleep(client);
-    if (active) return sleepConflict(client, 'Sleep is already active');
+    if (active) {
+      logSleepAttempt('start', 'conflict', 'Sleep is already active', active, req.ip);
+      return sleepConflict(client, 'Sleep is already active');
+    }
     // A future or overlapping completed interval must not be covered by an active sleep.
     const overlap = await client.query('SELECT 1 FROM sleep_entries WHERE end_time > clock_timestamp() LIMIT 1');
-    if (overlap.rows.length) return sleepConflict(client, 'Sleep overlaps an existing entry');
+    if (overlap.rows.length) {
+      logSleepAttempt('start', 'conflict', 'Sleep overlaps an existing entry', null, req.ip);
+      return sleepConflict(client, 'Sleep overlaps an existing entry');
+    }
     const result = await client.query('INSERT INTO sleep_entries (start_time) VALUES (clock_timestamp()) RETURNING *');
-    return { body: result.rows[0] };
+    const row = result.rows[0];
+    logSleepAttempt('start', 'ok', null, row, req.ip);
+    return { body: row };
   });
 });
 
@@ -752,10 +769,18 @@ app.put('/api/sleep/active/start', async (req, res) => {
 app.post('/api/sleep/stop', async (req, res) => {
   await sleepMutation(res, async client => {
     const active = await activeSleep(client);
-    if (!active || String(active.id) !== String((req.body || {}).id)) return sleepConflict(client, 'Active sleep has changed');
+    if (!active || String(active.id) !== String((req.body || {}).id)) {
+      logSleepAttempt('stop', 'conflict', 'Active sleep has changed', active, req.ip);
+      return sleepConflict(client, 'Active sleep has changed');
+    }
     const result = await client.query('UPDATE sleep_entries SET end_time = clock_timestamp() WHERE id = $1 AND start_time < clock_timestamp() RETURNING *', [active.id]);
-    if (!result.rows.length) return sleepConflict(client, 'Sleep cannot end before it starts');
-    return { body: result.rows[0] };
+    if (!result.rows.length) {
+      logSleepAttempt('stop', 'conflict', 'Sleep cannot end before it starts', active, req.ip);
+      return sleepConflict(client, 'Sleep cannot end before it starts');
+    }
+    const row = result.rows[0];
+    logSleepAttempt('stop', 'ok', null, row, req.ip);
+    return { body: row };
   });
 });
 

@@ -45,7 +45,11 @@ Note: this is a single shared PIN, so anyone who knows it has full access. It is
 
 ## Sleep tracking
 
-Select **Sleep** in the navigation to start and stop a shared timer or add, edit and delete completed sleep periods. The **Tracking** view retains the Weight and Milestones tabs. Only one timer can run at a time, and sleep periods cannot overlap. The active timer is stored on the server, so it survives reloads and can be stopped on another unlocked device. Devices refresh periodically and when the view regains focus; a network error can delay synchronization.
+Select **Sleep** in the navigation to start and stop a shared timer or add, edit and delete completed sleep periods. The **Tracking** view retains the Weight and Milestones tabs. Only one timer can run at a time, and sleep periods cannot overlap. The active timer is stored on the server, so it survives reloads, restarts and can be stopped on another unlocked device.
+
+A start or stop that cannot be delivered (offline, flaky WiFi, or a phone locked the instant the button was pressed) is not dropped: the browser keeps the pending intent, shows "Starting sleep…", retries with backoff, replays it when the view becomes visible again and sends it via `sendBeacon` if the page is being closed. Once the server accepts the timer, the view confirms its start instant; a duplicate delivery simply comes back as "already active", which the retry loop reports as the running timer rather than a failure.
+
+Each timer request logs one line to the server console, e.g. `[sleep] start ok id=42 ip=…`. That is the only record: there is no audit table and nothing extra is sent to the browser, so a start that never reached the server simply has no line.
 
 The timeline shows the newest days first and splits sleeps at the configured day start (07:00 by default). The setting is shared, but boundaries are interpreted in each viewing device's local time zone, so devices in different time zones can show different day groupings. Local daylight-saving transitions can make a displayed day shorter or longer than 24 elapsed hours.
 
